@@ -164,6 +164,11 @@ class BilibiliDownloader {
         $this.OutputDirectory = $null  # 留到 Prepare() 中根据 JSON 文件路径计算默认值
     }
     
+    # 格式化序号为 3 位数字（统一方法）
+    hidden [string] GetFormattedIndex([int]$index) {
+        return $index.ToString("000")
+    }
+    
     # 步骤1：加载 JSON 文件
     hidden [bool] LoadJsonFile() {
         return $this.LoadJsonFile($this.JsonFilePath)
@@ -356,7 +361,9 @@ class BilibiliDownloader {
                 # 通过检查 info.json 文件判断视频是否已下载（使用类方法）
                 $safeSectionTitle = Get-SafeFileName $section.Title
                 $safeEpisodeTitle = Get-SafeFileName $episode.Title
-                $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+                # 使用统一方法格式化序号为 3 位数字
+                $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
+                $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
                 $episodeDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
                 $isDownloaded = $this.IsEpisodeAlreadyDownloaded($episodeDir)
                 
@@ -402,6 +409,12 @@ class BilibiliDownloader {
                 Write-Error "下载视频失败: $($episode.Title)"
                 Write-Error "错误信息: $($_.Exception.Message)"
                 # 继续执行下一个视频
+            }
+            
+            # 等待 5 秒，避免请求过于频繁
+            if ($currentIndex -lt $totalEpisodes) {
+                Write-Host "等待 5 秒后继续下一个视频..." -ForegroundColor Gray
+                Start-Sleep -Seconds 5
             }
             
             # 测试用：在循环中放一个 break
@@ -480,7 +493,9 @@ class BilibiliDownloader {
         # 输出目录/section title/index.EPISODE.title
         $safeSectionTitle = Get-SafeFileName $episode.SectionTitle
         $safeEpisodeTitle = Get-SafeFileName $episode.Title
-        $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+        # 使用统一方法格式化序号为 3 位数字
+        $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
+        $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
         
         $sectionDir = Join-Path $this.OutputDirectory $safeSectionTitle
         $episodeDir = Join-Path $sectionDir $episodeDirName
@@ -644,7 +659,9 @@ class BilibiliDownloader {
             # 为每个 episode 创建软链接
             foreach ($episode in $section.Episodes) {
                 $safeEpisodeTitle = Get-SafeFileName $episode.Title
-                $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+                # 使用统一方法格式化序号为 3 位数字 (001, 002, ...)
+                $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
+                $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
                 $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
                 
                 # 使用现有方法检查是否已下载
@@ -665,16 +682,18 @@ class BilibiliDownloader {
                 $videoExtension = [System.IO.Path]::GetExtension($videoFilePath)
                 
                 # 创建文件链接（使用新的命名格式）
-                $linkName = "$($episode.IndexInSection).$($safeEpisodeTitle)$($videoExtension)"
+                # 使用统一方法格式化序号为 3 位数字
+                $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
+                $linkName = "$($formattedIndex).$($safeEpisodeTitle)$($videoExtension)"
                 $linkPath = Join-Path $sectionLinkDir $linkName
                 
-                # 创建软链接（使用 mklink 创建文件链接，不使用 /D 参数）
+                # 创建软链接（使用 PowerShell 原生命令）
                 if (-not (Test-Path -LiteralPath $linkPath)) {
-                    cmd /c mklink "$linkPath" "$videoFilePath" 2>&1 | Out-Null
-                    if ($LASTEXITCODE -eq 0) {
+                    try {
+                        New-Item -ItemType SymbolicLink -Path $linkPath -Target $videoFilePath -Force | Out-Null
                         Write-Host "✓ 创建软链接: $linkPath -> $videoFilePath" -ForegroundColor Green
-                    } else {
-                        throw "创建软链接失败: $linkPath -> $videoFilePath"
+                    } catch {
+                        throw "创建软链接失败: $linkPath -> $videoFilePath. 错误: $_"
                     }
                 } else {
                     Write-Host "软链接已存在: $linkPath" -ForegroundColor Yellow
@@ -712,7 +731,9 @@ class BilibiliDownloader {
                 }
                 
                 $safeEpisodeTitle = Get-SafeFileName $episode.Title
-                $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+                # 使用统一方法格式化序号为 3 位数字
+                $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
+                $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
                 $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
                 $linkName = $episodeDirName
                 $linkPath = Join-Path $sectionLinkDir $linkName
@@ -723,13 +744,13 @@ class BilibiliDownloader {
                     continue
                 }
                 
-                # 创建软链接（使用 mklink /D 创建目录链接）
+                # 创建软链接（使用 PowerShell 原生命令，创建目录链接）
                 if (-not (Test-Path -LiteralPath $linkPath)) {
-                    cmd /c mklink /D "$linkPath" "$sourceDir" 2>&1 | Out-Null
-                    if ($LASTEXITCODE -eq 0) {
+                    try {
+                        New-Item -ItemType SymbolicLink -Path $linkPath -Target $sourceDir -Force | Out-Null
                         Write-Host "✓ 创建软链接: $linkPath -> $sourceDir" -ForegroundColor Green
-                    } else {
-                        Write-Warning "创建软链接失败: $linkPath"
+                    } catch {
+                        Write-Warning "创建软链接失败: $linkPath. 错误: $_"
                     }
                 } else {
                     Write-Host "软链接已存在: $linkPath" -ForegroundColor Yellow
