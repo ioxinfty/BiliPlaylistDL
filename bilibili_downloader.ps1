@@ -57,6 +57,87 @@ function Get-SafeFileName {
     return $safeName
 }
 
+
+
+# 数据结构定义
+
+# 视频信息类
+class EpisodeInfo {
+    # 属性
+    [string]$SectionTitle    # 父节点的 title
+    [string]$Title           # title 作为名称保存
+    [string]$Bvid            # bvid 用来下载使用
+    [string]$EpisodeData     # 整个 episode 的字符串结构，用来保存使用
+    [int]$IndexInSection     # 在 section 中的序号
+    [int]$GlobalIndex        # 全局序号
+    [string]$Aid             # AV号
+    [string]$Cid             # CID
+    [int]$Duration           # 时长（秒）
+    [int]$ViewCount          # 播放量
+    [int]$LikeCount          # 点赞数
+    [string]$OutputPath      # 输出路径
+    
+    # 构造函数
+    EpisodeInfo() {
+        $this.SectionTitle = ""
+        $this.Title = ""
+        $this.Bvid = ""
+        $this.EpisodeData = ""
+        $this.IndexInSection = 0
+        $this.GlobalIndex = 0
+        $this.Aid = ""
+        $this.Cid = ""
+        $this.Duration = 0
+        $this.ViewCount = 0
+        $this.LikeCount = 0
+        $this.OutputPath = ""
+    }
+}
+
+# 章节信息类
+class SectionInfo {
+    # 属性
+    [string]$Id
+    [string]$Title
+    [string]$Type
+    [System.Collections.Generic.List[EpisodeInfo]]$Episodes
+    
+    # 构造函数
+    SectionInfo() {
+        $this.Id = ""
+        $this.Title = ""
+        $this.Type = ""
+        $this.Episodes = [System.Collections.Generic.List[EpisodeInfo]]::new()
+    }
+}
+
+# 播放列表信息类
+class PlaylistInfo {
+    # 属性
+    [string]$Title           # 播放列表标题
+    [string]$Bvid            # 主视频 BV号
+    [string]$Aid             # 主视频 AV号
+    [string]$SeasonId        # 合集 ID
+    [string]$OwnerName       # UP主名称
+    [string]$OwnerMid        # UP主 MID
+    [string]$OutputDir       # 输出目录
+    [System.Collections.Generic.List[EpisodeInfo]]$DownloadList  # 待下载列表
+    [System.Collections.Generic.List[SectionInfo]]$Sections       # 章节列表
+    
+    # 构造函数
+    PlaylistInfo() {
+        $this.Title = ""
+        $this.Bvid = ""
+        $this.Aid = ""
+        $this.SeasonId = ""
+        $this.OwnerName = ""
+        $this.OwnerMid = ""
+        $this.OutputDir = ""
+        $this.DownloadList = [System.Collections.Generic.List[EpisodeInfo]]::new()
+        $this.Sections = [System.Collections.Generic.List[SectionInfo]]::new()
+    }
+}
+
 class BilibiliDownloader {
     # 属性
     [string]$JsonFilePath
@@ -127,36 +208,24 @@ class BilibiliDownloader {
             $view = $data.View
             $ugcSeason = $view.ugc_season
             
-            # 构建播放列表数据对象（包含下载所需的所有信息）
-            $this.PlaylistInfo = [PSCustomObject]@{
-                # 基本信息
-                Title = $ugcSeason.title
-                Bvid = $view.bvid
-                Aid = $view.aid
-                SeasonId = $ugcSeason.id
-                
-                # 作者信息
-                OwnerName = $view.owner.name
-                OwnerMid = $view.owner.mid
-                
-                # 下载相关配置
-                OutputDir = $this.OutputDirectory
-                DownloadList = @()  # 待下载列表
-                
-                # 多层级结构：Sections -> Episodes
-                Sections = @()
-            }
+            # 构建播放列表数据对象（使用明确的类）
+            $this.PlaylistInfo = [PlaylistInfo]::new()
+            $this.PlaylistInfo.Title = $ugcSeason.title
+            $this.PlaylistInfo.Bvid = $view.bvid
+            $this.PlaylistInfo.Aid = $view.aid
+            $this.PlaylistInfo.SeasonId = $ugcSeason.id
+            $this.PlaylistInfo.OwnerName = $view.owner.name
+            $this.PlaylistInfo.OwnerMid = $view.owner.mid
+            $this.PlaylistInfo.OutputDir = $this.OutputDirectory
             
             # 解析 sections 和 episodes
             $globalEpisodeIndex = 0
             foreach ($section in $ugcSeason.sections) {
-                # 创建 section 对象
-                $sectionInfo = [PSCustomObject]@{
-                    Id = $section.id
-                    Title = $section.title
-                    Type = $section.type
-                    Episodes = @()
-                }
+                # 创建 section 对象（使用明确的类）
+                $sectionInfo = [SectionInfo]::new()
+                $sectionInfo.Id = $section.id
+                $sectionInfo.Title = $section.title
+                $sectionInfo.Type = $section.type
                 
                 # 解析该 section 下的所有 episodes
                 $episodeIndex = 0
@@ -164,48 +233,49 @@ class BilibiliDownloader {
                     $episodeIndex++
                     $globalEpisodeIndex++
                     
-                    # 创建 episode 对象，包含用户需要的 5 个信息
-                    $episodeInfo = [PSCustomObject]@{
-                        # 1. 父节点的 title
-                        SectionTitle = $section.title
-                        
-                        # 2. title 作为名称保存
-                        Title = $episode.title
-                        
-                        # 3. bvid 用来下载使用
-                        Bvid = $episode.bvid
-                        
-                        # 4. 整个 episode 的字符串结构，用来保存使用
-                        EpisodeData = $episode | ConvertTo-Json -Depth 20
-                        
-                        # 5. 在 section 中的序号（自动生成，非读取值）
-                        IndexInSection = $episodeIndex
-                        GlobalIndex = $globalEpisodeIndex
-                        
-                        # 其他有用信息
-                        Aid = $episode.aid
-                        Cid = $episode.cid
-                        Duration = $episode.arc.duration
-                        ViewCount = $episode.arc.stat.view
-                        LikeCount = $episode.arc.stat.like
-                        
-                        # 下载状态
-                        Status = "Pending"  # Pending, Downloading, Completed, Failed
-                        OutputPath = $null
-                    }
+                    # 创建 episode 对象（使用明确的类）
+                    $episodeInfo = [EpisodeInfo]::new()
                     
-                    $sectionInfo.Episodes += $episodeInfo
-                    $this.PlaylistInfo.DownloadList += $episodeInfo
+                    # 1. 父节点的 title
+                    $episodeInfo.SectionTitle = $section.title
+                    
+                    # 2. title 作为名称保存
+                    $episodeInfo.Title = $episode.title
+                    
+                    # 3. bvid 用来下载使用
+                    $episodeInfo.Bvid = $episode.bvid
+                    
+                    # 4. 整个 episode 的字符串结构，用来保存使用
+                    $episodeInfo.EpisodeData = $episode | ConvertTo-Json -Depth 20
+                    
+                    # 5. 在 section 中的序号（自动生成，非读取值）
+                    $episodeInfo.IndexInSection = $episodeIndex
+                    $episodeInfo.GlobalIndex = $globalEpisodeIndex
+                    
+                    # 其他有用信息
+                    $episodeInfo.Aid = $episode.aid
+                    $episodeInfo.Cid = $episode.cid
+                    $episodeInfo.Duration = $episode.arc.duration
+                    $episodeInfo.ViewCount = $episode.arc.stat.view
+                    $episodeInfo.LikeCount = $episode.arc.stat.like
+                    
+                    # 添加到 section 和下载列表
+                    $sectionInfo.Episodes.Add($episodeInfo)
+                    $this.PlaylistInfo.DownloadList.Add($episodeInfo)
                 }
                 
-                $this.PlaylistInfo.Sections += $sectionInfo
+                $this.PlaylistInfo.Sections.Add($sectionInfo)
             }
             
             $totalEpisodes = ($this.PlaylistInfo.Sections | ForEach-Object { $_.Episodes.Count } | Measure-Object -Sum).Sum
             Write-Host "✓ 播放列表解析成功，共 $($this.PlaylistInfo.Sections.Count) 个章节，$totalEpisodes 个视频" -ForegroundColor Green
         }
         catch {
-            throw "解析播放列表失败: $_"
+            Write-Error "解析播放列表时发生错误:"
+            Write-Error "错误信息: $($_.Exception.Message)"
+            Write-Error "错误位置: $($_.InvocationInfo.ScriptLineNumber) 行"
+            Write-Error "错误详情: $_"
+            throw
         }
     }
     
@@ -283,21 +353,16 @@ class BilibiliDownloader {
                 $duration = [TimeSpan]::FromSeconds($episode.Duration)
                 $durationStr = "{0:hh\:mm\:ss}" -f $duration
                 
-                $statusColor = switch ($episode.Status) {
-                    "Completed" { "Green" }
-                    "Failed" { "Red" }
-                    "Downloading" { "Yellow" }
-                    default { "White" }
+                # 通过检查 info.json 文件判断视频是否已下载（使用通用函数）
+                $isDownloaded = $false
+                if ($episode.OutputPath) {
+                    $isDownloaded = Test-EpisodeDownloaded -DirectoryPath $episode.OutputPath
                 }
                 
-                $statusSymbol = switch ($episode.Status) {
-                    "Completed" { "✓" }
-                    "Failed" { "✗" }
-                    "Downloading" { "↓" }
-                    default { "○" }
-                }
+                $statusColor = if ($isDownloaded) { "Green" } else { "White" }
+                $statusSymbol = if ($isDownloaded) { "✓" } else { "○" }
                 
-                Write-Host ("    {0}. [{1}] {2} [{3}] - {4}" -f $episodeIndex, $episode.Bvid, $episode.Title, $durationStr, $episode.Status) -ForegroundColor $statusColor
+                Write-Host ("    {0}. [{1}] {2} [{3}] {4}" -f $episodeIndex, $episode.Bvid, $episode.Title, $durationStr, $statusSymbol) -ForegroundColor $statusColor
             }
         }
         
@@ -434,10 +499,25 @@ class BilibiliDownloader {
         return $episodeDir
     }
     
-    # 检查视频是否已经下载过
+    # 判断视频是否已下载完成（类方法）
+    hidden [bool] TestEpisodeDownloaded([string]$DirectoryPath) {
+        # 检查目录是否存在
+        if (-not (Test-Path $DirectoryPath)) {
+            return $false
+        }
+        
+        # 检查 info.json 文件是否存在
+        $infoJsonPath = Join-Path $DirectoryPath "info.json"
+        if (Test-Path $infoJsonPath) {
+            return $true
+        }
+        
+        return $false
+    }
+    
+    # 检查视频是否已经下载过（调用类方法）
     hidden [bool] IsEpisodeAlreadyDownloaded([string]$episodeDir) {
-        $infoJsonPath = Join-Path $episodeDir "info.json"
-        return Test-Path $infoJsonPath
+        return $this.TestEpisodeDownloaded($episodeDir)
     }
     
     # 创建缓存目录
