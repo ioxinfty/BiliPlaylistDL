@@ -712,15 +712,21 @@ class BilibiliDownloader {
                 $linkPath = Join-Path $sectionLinkDir $linkName
                 
                 # 创建软链接（使用 PowerShell 原生命令）
-                if (-not (Test-Path -LiteralPath $linkPath)) {
+                # 无论软链接是否存在，都重新创建
+                if (Test-Path -LiteralPath $linkPath) {
                     try {
-                        New-Item -ItemType SymbolicLink -Path $linkPath -Target $videoFilePath -Force | Out-Null
-                        Write-Host "✓ 创建软链接: $linkPath -> $videoFilePath" -ForegroundColor Green
+                        Remove-Item -LiteralPath $linkPath -Force
+                        Write-Host "✓ 删除旧软链接: $linkPath" -ForegroundColor Yellow
                     } catch {
-                        throw "创建软链接失败: $linkPath -> $videoFilePath. 错误: $_"
+                        throw "删除旧软链接失败: $linkPath. 错误: $_"
                     }
-                } else {
-                    Write-Host "软链接已存在: $linkPath" -ForegroundColor Yellow
+                }
+                
+                try {
+                    New-Item -ItemType SymbolicLink -Path $linkPath -Target $videoFilePath -Force | Out-Null
+                    Write-Host "✓ 创建软链接: $linkPath -> $videoFilePath" -ForegroundColor Green
+                } catch {
+                    throw "创建软链接失败: $linkPath -> $videoFilePath. 错误: $_"
                 }
             }
         }
