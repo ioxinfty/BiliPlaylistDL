@@ -171,8 +171,8 @@ class BilibiliDownloader {
     
     hidden [bool] LoadJsonFile([string]$jsonFilePath) {
         try {
-            # 检查文件是否存在
-            if (-not (Test-Path $jsonFilePath)) {
+            # 检查文件是否存在（使用 -LiteralPath 处理特殊字符）
+            if (-not (Test-Path -LiteralPath $jsonFilePath)) {
                 Write-Error "文件不存在: $jsonFilePath"
                 return $false
             }
@@ -306,7 +306,7 @@ class BilibiliDownloader {
         }
         
         # 创建输出目录
-        if (-not (Test-Path $this.OutputDirectory)) {
+        if (-not (Test-Path -LiteralPath $this.OutputDirectory)) {
             New-Item -ItemType Directory -Path $this.OutputDirectory -Force | Out-Null
             Write-Host "✓ 创建输出目录: $($this.OutputDirectory)" -ForegroundColor Green
         }
@@ -353,11 +353,12 @@ class BilibiliDownloader {
                 $duration = [TimeSpan]::FromSeconds($episode.Duration)
                 $durationStr = "{0:hh\:mm\:ss}" -f $duration
                 
-                # 通过检查 info.json 文件判断视频是否已下载（使用通用函数）
-                $isDownloaded = $false
-                if ($episode.OutputPath) {
-                    $isDownloaded = Test-EpisodeDownloaded -DirectoryPath $episode.OutputPath
-                }
+                # 通过检查 info.json 文件判断视频是否已下载（使用类方法）
+                $safeSectionTitle = Get-SafeFileName $section.Title
+                $safeEpisodeTitle = Get-SafeFileName $episode.Title
+                $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+                $episodeDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
+                $isDownloaded = $this.IsEpisodeAlreadyDownloaded($episodeDir)
                 
                 $statusColor = if ($isDownloaded) { "Green" } else { "White" }
                 $statusSymbol = if ($isDownloaded) { "✓" } else { "○" }
@@ -420,14 +421,14 @@ class BilibiliDownloader {
     hidden [string] InitializeDirectories() {
         # 创建输出目录下的 tmp 目录（用于缓存）
         $tmpDir = Join-Path $this.OutputDirectory "tmp"
-        if (-not (Test-Path $tmpDir)) {
+        if (-not (Test-Path -LiteralPath $tmpDir)) {
             New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
             Write-Host "✓ 创建临时目录: $tmpDir" -ForegroundColor Green
         }
         
         # 用于创建软链接的输出目录
         $linkOutputDir = Join-Path $this.OutputDirectory "output"
-        if (-not (Test-Path $linkOutputDir)) {
+        if (-not (Test-Path -LiteralPath $linkOutputDir)) {
             New-Item -ItemType Directory -Path $linkOutputDir -Force | Out-Null
             Write-Host "✓ 创建输出链接目录: $linkOutputDir" -ForegroundColor Green
         }
@@ -465,8 +466,8 @@ class BilibiliDownloader {
             Write-Host "✓ 视频下载完成: $($episode.Title)" -ForegroundColor Green
         }
         catch {
-            # 清理缓存目录
-            if (Test-Path $cacheDir) {
+            # 清理缓存目录（使用 -LiteralPath 处理特殊字符）
+            if (Test-Path -LiteralPath $cacheDir) {
                 Remove-Item -Path $cacheDir -Recurse -Force -ErrorAction SilentlyContinue
             }
             
@@ -484,14 +485,14 @@ class BilibiliDownloader {
         $sectionDir = Join-Path $this.OutputDirectory $safeSectionTitle
         $episodeDir = Join-Path $sectionDir $episodeDirName
         
-        # 创建 section 目录
-        if (-not (Test-Path $sectionDir)) {
+        # 创建 section 目录（使用 -LiteralPath 处理特殊字符）
+        if (-not (Test-Path -LiteralPath $sectionDir)) {
             New-Item -ItemType Directory -Path $sectionDir -Force | Out-Null
             Write-Host "✓ 创建章节目录: $sectionDir" -ForegroundColor Green
         }
         
-        # 创建 episode 目录
-        if (-not (Test-Path $episodeDir)) {
+        # 创建 episode 目录（使用 -LiteralPath 处理特殊字符）
+        if (-not (Test-Path -LiteralPath $episodeDir)) {
             New-Item -ItemType Directory -Path $episodeDir -Force | Out-Null
             Write-Host "✓ 创建视频目录: $episodeDir" -ForegroundColor Green
         }
@@ -501,14 +502,14 @@ class BilibiliDownloader {
     
     # 判断视频是否已下载完成（类方法）
     hidden [bool] TestEpisodeDownloaded([string]$DirectoryPath) {
-        # 检查目录是否存在
-        if (-not (Test-Path $DirectoryPath)) {
+        # 检查目录是否存在（使用 -LiteralPath 处理特殊字符如方括号）
+        if (-not (Test-Path -LiteralPath $DirectoryPath)) {
             return $false
         }
         
-        # 检查 info.json 文件是否存在
+        # 检查 info.json 文件是否存在（使用 -LiteralPath 处理特殊字符）
         $infoJsonPath = Join-Path $DirectoryPath "info.json"
-        if (Test-Path $infoJsonPath) {
+        if (Test-Path -LiteralPath $infoJsonPath) {
             return $true
         }
         
@@ -536,7 +537,7 @@ class BilibiliDownloader {
             throw " episode.Bvid 为空，无法下载视频"
         }
         
-        if ([string]::IsNullOrEmpty($cacheDir) -or -not (Test-Path $cacheDir)) {
+        if ([string]::IsNullOrEmpty($cacheDir) -or -not (Test-Path -LiteralPath $cacheDir)) {
             throw "缓存目录不存在或无效: $cacheDir"
         }
         
@@ -583,7 +584,7 @@ class BilibiliDownloader {
     # 将缓存目录下的所有文件都移到目标目录
     hidden [void] MoveFilesFromCacheToTarget([string]$cacheDir, [string]$episodeDir) {
         Write-Host "移动文件到目标目录..." -ForegroundColor Yellow
-        $cacheFiles = Get-ChildItem -Path $cacheDir -File
+        $cacheFiles = Get-ChildItem -LiteralPath $cacheDir -File
         foreach ($file in $cacheFiles) {
             $targetPath = Join-Path $episodeDir $file.Name
             Move-Item -Path $file.FullName -Destination $targetPath -Force
@@ -597,7 +598,35 @@ class BilibiliDownloader {
         Write-Host "✓ 清理缓存目录" -ForegroundColor Green
     }
     
-    # 为所有已下载的视频创建软链接
+    # 获取视频文件的完整路径（动态判断视频文件扩展名）
+    hidden [string] GetVideoFilePath([string]$episodeDir) {
+        # 检查目录是否存在（使用 -LiteralPath 处理特殊字符如方括号）
+        if (-not (Test-Path -LiteralPath $episodeDir)) {
+            throw "视频目录不存在: $episodeDir"
+        }
+        
+        # 常见视频文件扩展名
+        $videoExtensions = @(".mp4", ".mkv", ".flv", ".avi", ".mov", ".wmv", ".webm", ".ts", ".m4s")
+        
+        # 在目录中查找视频文件
+        foreach ($ext in $videoExtensions) {
+            $videoFiles = Get-ChildItem -LiteralPath $episodeDir -Filter "*$ext" -File
+            if ($videoFiles.Count -gt 0) {
+                # 返回第一个找到的视频文件路径
+                return $videoFiles[0].FullName
+            }
+        }
+        
+        # 如果没有找到常见视频文件，尝试查找任何文件（排除 info.json）
+        $allFiles = Get-ChildItem -LiteralPath $episodeDir -File | Where-Object { $_.Name -ne "info.json" }
+        if ($allFiles.Count -gt 0) {
+            return $allFiles[0].FullName
+        }
+        
+        throw "未找到视频文件: $episodeDir"
+    }
+    
+    # 为所有已下载的视频创建软链接（指向视频文件）
     hidden [void] CreateSymlinksForAllEpisodes() {
         Write-Host "`n========== 创建软链接 ==========" -ForegroundColor Magenta
         
@@ -608,7 +637,7 @@ class BilibiliDownloader {
             $sectionLinkDir = Join-Path $linkOutputDir $safeSectionTitle
             
             # 创建 section 的软链接目录
-            if (-not (Test-Path $sectionLinkDir)) {
+            if (-not (Test-Path -LiteralPath $sectionLinkDir)) {
                 New-Item -ItemType Directory -Path $sectionLinkDir -Force | Out-Null
             }
             
@@ -617,29 +646,35 @@ class BilibiliDownloader {
                 $safeEpisodeTitle = Get-SafeFileName $episode.Title
                 $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
                 $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
-                $linkName = $episodeDirName
-                $linkPath = Join-Path $sectionLinkDir $linkName
                 
-                # 检查源目录是否存在（通过检查 info.json 判断是否已下载）
-                if (-not (Test-Path $sourceDir)) {
-                    Write-Warning "源目录不存在: $sourceDir"
-                    continue
-                }
-                
-                # 检查是否已下载（info.json 存在）
-                $infoJsonPath = Join-Path $sourceDir "info.json"
-                if (-not (Test-Path $infoJsonPath)) {
+                # 使用现有方法检查是否已下载
+                if (-not $this.IsEpisodeAlreadyDownloaded($sourceDir)) {
                     Write-Host "跳过未下载的视频: $($episode.Title)" -ForegroundColor Yellow
                     continue
                 }
                 
-                # 创建软链接（使用 mklink /D 创建目录链接）
-                if (-not (Test-Path $linkPath)) {
-                    cmd /c mklink /D "$linkPath" "$sourceDir" 2>&1 | Out-Null
+                # 获取视频文件路径（如果失败会抛出异常）
+                $videoFilePath = $this.GetVideoFilePath($sourceDir)
+                
+                # 验证视频文件是否存在
+                if (-not (Test-Path -LiteralPath $videoFilePath)) {
+                    throw "视频文件不存在: $videoFilePath"
+                }
+                
+                # 获取视频文件扩展名
+                $videoExtension = [System.IO.Path]::GetExtension($videoFilePath)
+                
+                # 创建文件链接（使用新的命名格式）
+                $linkName = "$($episode.IndexInSection).$($safeEpisodeTitle)$($videoExtension)"
+                $linkPath = Join-Path $sectionLinkDir $linkName
+                
+                # 创建软链接（使用 mklink 创建文件链接，不使用 /D 参数）
+                if (-not (Test-Path -LiteralPath $linkPath)) {
+                    cmd /c mklink "$linkPath" "$videoFilePath" 2>&1 | Out-Null
                     if ($LASTEXITCODE -eq 0) {
-                        Write-Host "✓ 创建软链接: $linkPath -> $sourceDir" -ForegroundColor Green
+                        Write-Host "✓ 创建软链接: $linkPath -> $videoFilePath" -ForegroundColor Green
                     } else {
-                        Write-Warning "创建软链接失败: $linkPath"
+                        throw "创建软链接失败: $linkPath -> $videoFilePath"
                     }
                 } else {
                     Write-Host "软链接已存在: $linkPath" -ForegroundColor Yellow
@@ -666,7 +701,7 @@ class BilibiliDownloader {
             $sectionLinkDir = Join-Path $linkOutputDir $safeSectionTitle
             
             # 创建 section 的软链接目录
-            if (-not (Test-Path $sectionLinkDir)) {
+            if (-not (Test-Path -LiteralPath $sectionLinkDir)) {
                 New-Item -ItemType Directory -Path $sectionLinkDir -Force | Out-Null
             }
             
@@ -682,14 +717,14 @@ class BilibiliDownloader {
                 $linkName = $episodeDirName
                 $linkPath = Join-Path $sectionLinkDir $linkName
                 
-                # 检查源目录是否存在
-                if (-not (Test-Path $sourceDir)) {
+                # 检查源目录是否存在（使用 -LiteralPath 处理特殊字符）
+                if (-not (Test-Path -LiteralPath $sourceDir)) {
                     Write-Warning "源目录不存在: $sourceDir"
                     continue
                 }
                 
                 # 创建软链接（使用 mklink /D 创建目录链接）
-                if (-not (Test-Path $linkPath)) {
+                if (-not (Test-Path -LiteralPath $linkPath)) {
                     cmd /c mklink /D "$linkPath" "$sourceDir" 2>&1 | Out-Null
                     if ($LASTEXITCODE -eq 0) {
                         Write-Host "✓ 创建软链接: $linkPath -> $sourceDir" -ForegroundColor Green
