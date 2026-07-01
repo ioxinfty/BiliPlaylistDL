@@ -570,34 +570,14 @@ class SimpleDownloader {
     }
 }
 
-# 默认 BV 号列表（外界传入）
+# 默认 BV 号列表优先外界传入（外界传入）
 $DefaultBvList = @(
-    "BV1JPZXYPEM7",
-    "BV17dZ1YLEeL",
-    "BV19JfKY8Em1",
-    "BV1idZFYmE1S",
-    "BV1AWXVYJEDQ",
-    "BV1QMkBYgEo8",
-    "BV1QMkBYgETo",
-    "BV1hMkBYgEQ3",
-    "BV1SZqXYeEBP",
-    "BV1byqgY5E5d",
-    "BV1PZqAYHEds",
-    "BV1bqq7YwEAC",
-    "BV1MGikYaEYi",
-    "BV1xYizYnEP6",
-    "BV1CWzQYdEpy",
-    "BV17Q6FYzEyP",
-    "BV17Q6FYzEJV",
-    "BV1bnjQ6BETV",
-    "BV1xnjf6QEF4",
-    "BV1JPZXYPEM7",
-    "BV1bnjQ6BETV",
-    "BV1xnjf6QEF4"
+    "BV1JPZXYPEM7"
 
 )
 
-$OutputDir = "./data/直播回放"
+# 为了测试
+# $OutputDir = "./data/demo"
 
 # 主程序入口
 function Main {
