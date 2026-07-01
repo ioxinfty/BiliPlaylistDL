@@ -631,7 +631,7 @@ class BilibiliDownloader {
         $cacheFiles = Get-ChildItem -LiteralPath $cacheDir -File
         foreach ($file in $cacheFiles) {
             $targetPath = Join-Path $episodeDir $file.Name
-            Move-Item -Path $file.FullName -Destination $targetPath -Force
+            Move-Item -LiteralPath $file.FullName -Destination $targetPath -Force
             Write-Host "  ✓ 移动: $($file.Name)" -ForegroundColor Green
         }
     }

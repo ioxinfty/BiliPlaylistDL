@@ -8,6 +8,8 @@
     使用 PowerShell Class 实现，避免 function 返回值的缺陷
     支持批量下载 B站视频，自动去重、创建目录结构
     支持从文件加载或直接从数组加载 BV 号列表
+    在合集中使用 xpath `//div[@class='list-video-item']//a[@class='bili-cover-card']/@href` 取链接
+    可以使用 正则 `(?<=video\/)(?<id>[^\/]+)` 取 id 
 
 .EXAMPLE
     # 示例 1: 从数组加载
@@ -288,11 +290,54 @@ class SimpleDownloader {
     
     # 获取下载的文件列表
     hidden [array] GetDownloadedFiles([string]$tempDir) {
-        $files = Get-ChildItem -LiteralPath $tempDir -File
+        # 定义视频文件扩展名
+        $videoExtensions = '\.(mp4|mkv|flv|avi|mov|wmv|webm)$'
+
+        # 1. 检查直接目录下是否有视频文件
+        $files = Get-ChildItem -LiteralPath $tempDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -match $videoExtensions }
+
+        if ($files.Count -gt 0) {
+            Write-Host "✓ 直接目录下找到 $($files.Count) 个视频文件" -ForegroundColor Green
+            return $files
+        }
+
+        # 2. 直接目录下没有视频文件，查找子目录
+        Write-Host "  直接目录下无视频文件，查找子目录..." -ForegroundColor Yellow
+        $subDirs = Get-ChildItem -LiteralPath $tempDir -Directory -ErrorAction SilentlyContinue
+
+        $movedCount = 0
+        foreach ($subDir in $subDirs) {
+            # 在子目录中查找视频文件
+            $subFiles = Get-ChildItem -LiteralPath $subDir.FullName -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -match $videoExtensions }
+
+            foreach ($subFile in $subFiles) {
+                # 新文件名格式：子目录文件名_原文件名
+                $newFileName = "$($subDir.Name)_$($subFile.Name)"
+                $newFilePath = Join-Path $tempDir $newFileName
+
+                # 如果目标文件已存在，先删除
+                if (Test-Path -LiteralPath $newFilePath) {
+                    Remove-Item -LiteralPath $newFilePath -Force
+                }
+
+                # 移动文件到 tempDir 并重命名（使用 -LiteralPath 避免特殊字符被当作通配符）
+                Move-Item -LiteralPath $subFile.FullName -Destination $newFilePath -Force
+                Write-Host "  ✓ 移动文件: $($subFile.Name) -> $newFileName" -ForegroundColor Green
+                $movedCount++
+            }
+        }
+
+        # 3. 重新获取 tempDir 中的视频文件（包括移动过来的）
+        $files = Get-ChildItem -LiteralPath $tempDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -match $videoExtensions }
+
         if ($files.Count -eq 0) {
             throw "BBDown 执行成功但未生成文件"
         }
-        Write-Host "✓ 共 $($files.Count) 个文件" -ForegroundColor Green
+
+        Write-Host "✓ 共 $($files.Count) 个视频文件 (从子目录移动了 $movedCount 个文件)" -ForegroundColor Green
         return $files
     }
     
@@ -316,8 +361,8 @@ class SimpleDownloader {
                 $newFileName = "$bvid`_$fileNameWithoutExt$extension"
                 $targetPath = Join-Path $finalDir $newFileName
                 
-                # 移动文件
-                Move-Item -Path $file.FullName -Destination $targetPath -Force
+                # 移动文件（使用 -LiteralPath 避免特殊字符被当作通配符）
+                Move-Item -LiteralPath $file.FullName -Destination $targetPath -Force
                 Write-Host "  ✓ 移动并重命名: $newFileName" -ForegroundColor Green
             }
             
@@ -327,6 +372,38 @@ class SimpleDownloader {
         catch {
             Write-Error "移动文件失败: $_"
             return $false
+        }
+    }
+    
+    # 在输出目录中创建已下载视频文件的软链接
+    hidden [void] CreateSymlinks([string]$bvid, [string]$finalDir) {
+        # 获取 finalDir 中的所有视频文件
+        $videoFiles = Get-ChildItem -Path $finalDir -File -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -match '\.(mp4|mkv|flv|avi|mov|wmv|webm)$' }
+
+        if ($videoFiles.Count -eq 0) {
+            Write-Host "  - 未找到视频文件，跳过创建软链接: $finalDir" -ForegroundColor Yellow
+            return
+        }
+
+        foreach ($videoFile in $videoFiles) {
+            # 软链接直接使用原文件名，放在输出目录根位置
+            $symlinkName = $videoFile.Name
+            $symlinkPath = Join-Path $this.OutputDir $symlinkName
+
+            if (Test-Path -Path $symlinkPath) {
+                Write-Host "  ✓ 软链接已存在，跳过: $symlinkName" -ForegroundColor Yellow
+                continue
+            }
+
+            try {
+                # 使用 PowerShell 原生 New-Item 创建符号链接（指向实际文件）
+                $null = New-Item -Path $symlinkPath -ItemType SymbolicLink -Target $videoFile.FullName -Force
+                Write-Host "  ✓ 创建软链接: $symlinkName -> $($videoFile.Name)" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "创建软链接失败: $($_.Exception.Message)"
+            }
         }
     }
     
@@ -346,31 +423,60 @@ class SimpleDownloader {
         $bvid = $this.ExtractBvId($url)
         Write-Host "BV 号: $bvid" -ForegroundColor Gray
         
-        # 2. 创建临时目录
+        # 2. 检查目标目录是否已存在且包含下载的文件（认为是已完成）
+        $finalDir = Join-Path $this.OutputDir $bvid
+        if (Test-Path $finalDir) {
+            $existingFiles = Get-ChildItem -Path $finalDir -File -Recurse -ErrorAction SilentlyContinue
+            if ($existingFiles.Count -gt 0) {
+                Write-Host "✓ 目标目录已存在且包含文件，跳过: $finalDir" -ForegroundColor Yellow
+
+                # 补创建软链接（防止之前下载时未创建）
+                $this.CreateSymlinks($bvid, $finalDir)
+
+                return $false
+            }
+        }
+        
+        # 3. 创建临时目录
         $tempDir = $this.GetOrCreateTempDirectory($bvid)
         
         try {
-            # 3. 执行下载
+            # 4. 执行下载
             $downloadSuccess = $this.InvokeBBDownDownload($url, $tempDir)
             if (-not $downloadSuccess) {
-                return $false
+                # 下载失败，记录日志并抛出异常
+                $errorMsg = "下载失败: BBDown 返回失败状态 (BV: $bvid, URL: $url)"
+                Write-Error $errorMsg
+                throw [System.Exception]::new($errorMsg)
             }
             
-            # 4. 验证下载结果（如果无文件会抛出异常）
+            # 5. 验证下载结果（如果无文件会抛出异常）
             $this.GetDownloadedFiles($tempDir) | Out-Null
             
-            # 5. 移动到最终目录并重命名
-            $finalDir = Join-Path $this.OutputDir $bvid
+            # 6. 移动到最终目录并重命名
             $moveSuccess = $this.MoveAndRenameFiles($bvid, $tempDir, $finalDir)
             
-            return $moveSuccess
+            if (-not $moveSuccess) {
+                $errorMsg = "移动文件失败 (BV: $bvid)"
+                Write-Error $errorMsg
+                throw [System.Exception]::new($errorMsg)
+            }
+            
+            # 7. 创建软链接
+            $this.CreateSymlinks($bvid, $finalDir)
+            
+            # 下载成功，返回 true
+            Write-Host "✓ 下载成功: $bvid" -ForegroundColor Green
+            return $true
         }
         catch {
-            Write-Error "下载失败: $_"
-            return $false
+            # 重新抛出异常，让调用者处理
+            $errorMsg = "下载过程中发生错误: $_"
+            Write-Error $errorMsg
+            throw [System.Exception]::new($errorMsg, $_.Exception)
         }
         finally {
-            # 6. 清理临时目录
+            # 7. 清理临时目录
             $this.CleanupTempDirectory($tempDir)
         }
     }
@@ -407,17 +513,18 @@ class SimpleDownloader {
             $result = $this.DownloadSingleVideo($url, $index)
             
             if ($result) {
+                # 下载成功
                 $this.CompletedCount++
+                
+                # 等待 5 秒
+                if ($index -lt $this.TotalCount) {
+                    Write-Host "等待 5 秒..." -ForegroundColor Gray
+                    Start-Sleep -Seconds 5
+                }
             }
             else {
-                $this.FailedCount++
-                $this.FailedList.Add($url)
-            }
-            
-            # 等待 5 秒
-            if ($index -lt $this.TotalCount) {
-                Write-Host "等待 5 秒..." -ForegroundColor Gray
-                Start-Sleep -Seconds 5
+                # 已存在，跳过（不等待）
+                Write-Host "→ 已跳过，不等待" -ForegroundColor Gray
             }
         }
         
@@ -465,43 +572,38 @@ class SimpleDownloader {
 
 # 默认 BV 号列表（外界传入）
 $DefaultBvList = @(
-    "BV1E3Jg65EC6",
-    "BV1E3Jg65EC6",
-    "BV1iTjM6tEso",
-    "BV1iTjM6tEso",
-    "BV1RbjT6WEE9",
-    "BV1RbjT6WEE9",
-    "BV121jT6CErY",
-    "BV121jT6CErY",
-    "BV19wLX61EHx",
-    "BV19wLX61EHx",
-    "BV1Ywjw6qEVG",
-    "BV1Ywjw6qEVG",
-    "BV1Gwjw6BEys",
-    "BV1Gwjw6BEys",
-    "BV15Zjc63ERX",
-    "BV15Zjc63ERX",
-    "BV1qsjE6dEMw",
-    "BV1qsjE6dEMw",
-    "BV13hjt6CEe9",
-    "BV13hjt6CEe9",
-    "BV1c77P6FEDs",
-    "BV1c77P6FEDs",
-    "BV1BKj96dEFm",
-    "BV1BKj96dEFm",
-    "BV1527G63ERc",
-    "BV1527G63ERc",
-    "BV13wj164EYH",
-    "BV13wj164EYH"
+    "BV1JPZXYPEM7",
+    "BV17dZ1YLEeL",
+    "BV19JfKY8Em1",
+    "BV1idZFYmE1S",
+    "BV1AWXVYJEDQ",
+    "BV1QMkBYgEo8",
+    "BV1QMkBYgETo",
+    "BV1hMkBYgEQ3",
+    "BV1SZqXYeEBP",
+    "BV1byqgY5E5d",
+    "BV1PZqAYHEds",
+    "BV1bqq7YwEAC",
+    "BV1MGikYaEYi",
+    "BV1xYizYnEP6",
+    "BV1CWzQYdEpy",
+    "BV17Q6FYzEyP",
+    "BV17Q6FYzEJV",
+    "BV1bnjQ6BETV",
+    "BV1xnjf6QEF4",
+    "BV1JPZXYPEM7",
+    "BV1bnjQ6BETV",
+    "BV1xnjf6QEF4"
+
 )
+
+$OutputDir = "./data/直播回放"
 
 # 主程序入口
 function Main {
     Write-Host "========== B站视频批量下载工具（Class 版本）==========" -ForegroundColor Magenta
     
     try {
-
-        $OutputDir = "./data/88包月充电_实战系列"
 
         # 创建下载器实例
         $downloader = [SimpleDownloader]::new($OutputDir)
