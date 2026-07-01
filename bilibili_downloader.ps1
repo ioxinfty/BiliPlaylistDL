@@ -306,7 +306,7 @@ class BilibiliDownloader {
         if (-not $this.OutputDirectory) {
             $resolvedPath = Resolve-Path $this.JsonFilePath
             $jsonDir = Split-Path -Parent $resolvedPath.Path
-            $this.OutputDirectory = Join-Path $jsonDir "videos"
+            $this.OutputDirectory = $jsonDir
             Write-Host "输出目录未指定，使用默认: $($this.OutputDirectory)" -ForegroundColor Yellow
         }
         
@@ -400,9 +400,12 @@ class BilibiliDownloader {
             Write-Host "标题: $($episode.Title)" -ForegroundColor Yellow
             Write-Host "BV号: $($episode.Bvid)" -ForegroundColor Yellow
             
+            # 标记是否实际下载了视频（用于决定是否等待）
+            $downloaded = $false
+            
             try {
-                # 下载单个视频
-                $this.DownloadSingleEpisode($episode, $tmpDir)
+                # 下载单个视频，并获取是否实际下载的结果
+                $downloaded = $this.DownloadSingleEpisode($episode, $tmpDir)
             }
             catch {
                 $episode.Status = "Failed"
@@ -411,8 +414,8 @@ class BilibiliDownloader {
                 # 继续执行下一个视频
             }
             
-            # 等待 5 秒，避免请求过于频繁
-            if ($currentIndex -lt $totalEpisodes) {
+            # 仅在实际下载（非跳过）后，等待 5 秒，避免请求过于频繁
+            if ($downloaded -and $currentIndex -lt $totalEpisodes) {
                 Write-Host "等待 5 秒后继续下一个视频..." -ForegroundColor Gray
                 Start-Sleep -Seconds 5
             }
@@ -430,7 +433,7 @@ class BilibiliDownloader {
         $this.PrintDownloadSummary()
     }
     
-    # 初始化目录结构（tmp 和 output 目录）
+    # 初始化目录结构（tmp 目录）
     hidden [string] InitializeDirectories() {
         # 创建输出目录下的 tmp 目录（用于缓存）
         $tmpDir = Join-Path $this.OutputDirectory "tmp"
@@ -439,25 +442,21 @@ class BilibiliDownloader {
             Write-Host "✓ 创建临时目录: $tmpDir" -ForegroundColor Green
         }
         
-        # 用于创建软链接的输出目录
-        $linkOutputDir = Join-Path $this.OutputDirectory "output"
-        if (-not (Test-Path -LiteralPath $linkOutputDir)) {
-            New-Item -ItemType Directory -Path $linkOutputDir -Force | Out-Null
-            Write-Host "✓ 创建输出链接目录: $linkOutputDir" -ForegroundColor Green
-        }
+        # 注意：不再创建 output 目录，软链接直接输出到 section 目录下
         
         return $tmpDir
     }
     
     # 下载单个视频
-    hidden [void] DownloadSingleEpisode([object]$episode, [string]$tmpDir) {
+    # 返回 $true 表示实际下载了，$false 表示已下载过（跳过）
+    hidden [bool] DownloadSingleEpisode([object]$episode, [string]$tmpDir) {
         # 1. 创建目标目录结构并获取目录路径
         $episodeDir = $this.CreateEpisodeDirectory($episode)
         
         # 2. 检查是否已经下载过（info.json 文件存在）
         if ($this.IsEpisodeAlreadyDownloaded($episodeDir)) {
             Write-Host "✓ 视频已下载过（info.json 存在），跳过: $($episode.Title)" -ForegroundColor Green
-            return
+            return $false
         }
         
         # 3. 创建缓存目录并下载视频
@@ -477,6 +476,7 @@ class BilibiliDownloader {
             $this.CleanupCacheDirectory($cacheDir)
             
             Write-Host "✓ 视频下载完成: $($episode.Title)" -ForegroundColor Green
+            return $true
         }
         catch {
             # 清理缓存目录（使用 -LiteralPath 处理特殊字符）
@@ -488,16 +488,23 @@ class BilibiliDownloader {
         }
     }
     
+    # 获取 section 的输出目录（共用方法）
+    hidden [string] GetSectionOutputDirectory([string]$sectionTitle) {
+        $safeSectionTitle = Get-SafeFileName $sectionTitle
+        $sectionDir = Join-Path $this.OutputDirectory $safeSectionTitle
+        return $sectionDir
+    }
+    
     # 创建视频的目标目录结构
     hidden [string] CreateEpisodeDirectory([object]$episode) {
         # 输出目录/section title/index.EPISODE.title
-        $safeSectionTitle = Get-SafeFileName $episode.SectionTitle
         $safeEpisodeTitle = Get-SafeFileName $episode.Title
         # 使用统一方法格式化序号为 3 位数字
         $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
         $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
         
-        $sectionDir = Join-Path $this.OutputDirectory $safeSectionTitle
+        # 使用共用方法获取 section 目录
+        $sectionDir = $this.GetSectionOutputDirectory($episode.SectionTitle)
         $episodeDir = Join-Path $sectionDir $episodeDirName
         
         # 创建 section 目录（使用 -LiteralPath 处理特殊字符）
@@ -549,7 +556,7 @@ class BilibiliDownloader {
     hidden [void] DownloadVideoToCache([object]$episode, [string]$cacheDir) {
         # 验证输入参数
         if ([string]::IsNullOrEmpty($episode.Bvid)) {
-            throw " episode.Bvid 为空，无法下载视频"
+            throw "episode.Bvid 为空，无法下载视频"
         }
         
         if ([string]::IsNullOrEmpty($cacheDir) -or -not (Test-Path -LiteralPath $cacheDir)) {
@@ -559,6 +566,7 @@ class BilibiliDownloader {
         # 拼接 URL
         $url = "https://www.bilibili.com/video/$($episode.Bvid)"
         Write-Host "下载 URL: $url" -ForegroundColor Cyan
+        Write-Host "缓存目录: $cacheDir" -ForegroundColor Cyan
         Write-Host "开始下载..." -ForegroundColor Yellow
         
         # 保存当前位置的路径字符串
@@ -568,18 +576,39 @@ class BilibiliDownloader {
             # 切换到缓存目录
             Set-Location $cacheDir
             
-            # 使用 bbdown 下载
+            # 使用 BBDown 下载（添加常用参数）
+            # -y: 自动确认
+            # --audio-only: 仅下载音频（根据需要取消注释）
+            # --video-only: 仅下载视频（根据需要取消注释）
             $bbdownArgs = @(
-                $url
+                $url,
+                "-y"  # 自动确认所有提示
             )
             
-            & BBDown @bbdownArgs 2>&1 | Out-Host
+            Write-Host "执行命令: BBDown $url -y" -ForegroundColor Gray
             
-            if ($LASTEXITCODE -ne 0) {
-                throw "bbdown 命令执行失败, 错误码 $LASTEXITCODE"
+            # 执行 BBDown 并实时显示输出
+            & BBDown @bbdownArgs 2>&1 | ForEach-Object {
+                $line = $_
+                Write-Host $line
             }
             
-            Write-Host "✓ 下载完成" -ForegroundColor Green
+            # 检查 BBDown 执行结果
+            if ($LASTEXITCODE -ne 0) {
+                throw "BBDown 命令执行失败，错误码: $LASTEXITCODE"
+            }
+            
+            # 验证是否下载成功（检查是否有文件生成）
+            $downloadedFiles = Get-ChildItem -LiteralPath $cacheDir -File | Where-Object { $_.Name -ne "info.json" }
+            if ($downloadedFiles.Count -eq 0) {
+                throw "BBDown 执行成功但未生成任何文件，请检查 BV 号是否正确: $($episode.Bvid)"
+            }
+            
+            Write-Host "✓ 下载完成，共下载 $($downloadedFiles.Count) 个文件" -ForegroundColor Green
+        }
+        catch {
+            Write-Error "下载视频时发生错误: $_"
+            throw
         }
         finally {
             # 恢复原始位置
@@ -645,16 +674,11 @@ class BilibiliDownloader {
     hidden [void] CreateSymlinksForAllEpisodes() {
         Write-Host "`n========== 创建软链接 ==========" -ForegroundColor Magenta
         
-        $linkOutputDir = Join-Path $this.OutputDirectory "output"
+        # 不再使用 output 子目录，软链接直接输出到 section 目录下
         
         foreach ($section in $this.PlaylistInfo.Sections) {
-            $safeSectionTitle = Get-SafeFileName $section.Title
-            $sectionLinkDir = Join-Path $linkOutputDir $safeSectionTitle
-            
-            # 创建 section 的软链接目录
-            if (-not (Test-Path -LiteralPath $sectionLinkDir)) {
-                New-Item -ItemType Directory -Path $sectionLinkDir -Force | Out-Null
-            }
+            # 使用共用方法获取 section 的软链接目录（即 section 目录）
+            $sectionLinkDir = $this.GetSectionOutputDirectory($section.Title)
             
             # 为每个 episode 创建软链接
             foreach ($episode in $section.Episodes) {
@@ -662,7 +686,7 @@ class BilibiliDownloader {
                 # 使用统一方法格式化序号为 3 位数字 (001, 002, ...)
                 $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
                 $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
-                $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
+                $sourceDir = Join-Path $this.GetSectionOutputDirectory($episode.SectionTitle) $episodeDirName
                 
                 # 使用现有方法检查是否已下载
                 if (-not $this.IsEpisodeAlreadyDownloaded($sourceDir)) {
@@ -715,14 +739,12 @@ class BilibiliDownloader {
     hidden [void] CreateSymlinks([string]$linkOutputDir) {
         Write-Host "创建软链接到: $linkOutputDir" -ForegroundColor Cyan
         
+        # 注意：新方法已将软链接直接输出到 section 目录下
+        # 此方法有参数为了保持向后兼容性，但实际软链接会创建在 section 目录下
+        
         foreach ($section in $this.PlaylistInfo.Sections) {
-            $safeSectionTitle = Get-SafeFileName $section.Title
-            $sectionLinkDir = Join-Path $linkOutputDir $safeSectionTitle
-            
-            # 创建 section 的软链接目录
-            if (-not (Test-Path -LiteralPath $sectionLinkDir)) {
-                New-Item -ItemType Directory -Path $sectionLinkDir -Force | Out-Null
-            }
+            # 使用共用方法获取 section 的软链接目录（即 section 目录）
+            $sectionLinkDir = $this.GetSectionOutputDirectory($section.Title)
             
             # 为每个 episode 创建软链接
             foreach ($episode in $section.Episodes) {
@@ -734,7 +756,7 @@ class BilibiliDownloader {
                 # 使用统一方法格式化序号为 3 位数字
                 $formattedIndex = $this.GetFormattedIndex($episode.IndexInSection)
                 $episodeDirName = "$($formattedIndex).$($episode.Bvid).$($safeEpisodeTitle)"
-                $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
+                $sourceDir = $this.GetSectionOutputDirectory($episode.SectionTitle)
                 $linkName = $episodeDirName
                 $linkPath = Join-Path $sectionLinkDir $linkName
                 
