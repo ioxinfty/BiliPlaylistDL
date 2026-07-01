@@ -418,9 +418,9 @@ class BilibiliDownloader {
             }
             
             # 测试用：在循环中放一个 break
-            if($currentIndex -gt 5) {
-                break
-            }
+            # if($currentIndex -gt 5) {
+            #     break
+            # }
         }
         
         # 所有下载完成后，创建软链接
