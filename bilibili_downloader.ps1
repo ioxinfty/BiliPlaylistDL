@@ -12,6 +12,51 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# 设置当前目录为脚本所在目录
+$scriptDir = $PSScriptRoot
+if ($scriptDir) {
+    Set-Location $scriptDir
+    Write-Host "脚本目录: $scriptDir" -ForegroundColor Cyan
+}
+
+# 辅助函数：清理文件名，移除非法字符
+function Get-SafeFileName {
+    param(
+        [string]$Name
+    )
+    
+    if ([string]::IsNullOrEmpty($Name)) {
+        return "unnamed"
+    }
+    
+    # 替换 Windows 和 Linux 下的非法文件名字符
+    $invalidChars = [System.IO.Path]::GetInvalidFileNameChars()
+    $safeName = $Name
+    
+    foreach ($char in $invalidChars) {
+        $safeName = $safeName.Replace($char, '_')
+    }
+    
+    # 替换一些其他可能有问题的字符
+    $safeName = $safeName.Replace(' ', '_')
+    $safeName = $safeName.Replace(':', '_')
+    $safeName = $safeName.Replace('?', '_')
+    $safeName = $safeName.Replace('*', '_')
+    $safeName = $safeName.Replace('|', '_')
+    $safeName = $safeName.Replace('<', '_')
+    $safeName = $safeName.Replace('>', '_')
+    $safeName = $safeName.Replace('"', '_')
+    $safeName = $safeName.Replace('/', '_')
+    $safeName = $safeName.Replace('\', '_')
+    
+    # 限制文件名长度（避免路径过长）
+    if ($safeName.Length -gt 100) {
+        $safeName = $safeName.Substring(0, 100)
+    }
+    
+    return $safeName
+}
+
 class BilibiliDownloader {
     # 属性
     [string]$JsonFilePath
@@ -259,23 +304,323 @@ class BilibiliDownloader {
         Write-Host "`n===================================`n" -ForegroundColor Yellow
     }
     
-    # 步骤3：下载视频（待实现）
+    # 步骤3：下载视频
     [void] Download() {
         if (-not $this.IsPrepared) {
             Write-Error "请先调用 Prepare() 准备下载"
-            retunr
+            return
         }
         
         Write-Host "`n========== 开始下载 ==========" -ForegroundColor Magenta
-        Write-Warning "下载功能待实现"
         
-        # TODO: 实现下载逻辑
-        # 1. 遍历 DownloadList
-        # 2. 调用下载工具（如 yt-dlp 或 bilibili-api）
-        # 3. 更新下载状态
-        # 4. 显示进度
+        # 初始化目录结构
+        $tmpDir = $this.InitializeDirectories()
         
+        # 遍历下载列表
+        $totalEpisodes = $this.PlaylistInfo.DownloadList.Count
+        $currentIndex = 0
+        
+        foreach ($episode in $this.PlaylistInfo.DownloadList) {
+            $currentIndex++
+            
+            Write-Host "`n---------- [$($currentIndex)/$($totalEpisodes)] 下载视频 ----------" -ForegroundColor Cyan
+            Write-Host "标题: $($episode.Title)" -ForegroundColor Yellow
+            Write-Host "BV号: $($episode.Bvid)" -ForegroundColor Yellow
+            
+            try {
+                # 下载单个视频
+                $this.DownloadSingleEpisode($episode, $tmpDir)
+            }
+            catch {
+                $episode.Status = "Failed"
+                Write-Error "下载视频失败: $($episode.Title)"
+                Write-Error "错误信息: $($_.Exception.Message)"
+                # 继续执行下一个视频
+            }
+            
+            # 测试用：在循环中放一个 break
+            if($currentIndex -gt 5) {
+                break
+            }
+        }
+        
+        # 所有下载完成后，创建软链接
+        $this.CreateSymlinksForAllEpisodes()
+        
+        # 打印下载完成信息
+        $this.PrintDownloadSummary()
+    }
+    
+    # 初始化目录结构（tmp 和 output 目录）
+    hidden [string] InitializeDirectories() {
+        # 创建输出目录下的 tmp 目录（用于缓存）
+        $tmpDir = Join-Path $this.OutputDirectory "tmp"
+        if (-not (Test-Path $tmpDir)) {
+            New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+            Write-Host "✓ 创建临时目录: $tmpDir" -ForegroundColor Green
+        }
+        
+        # 用于创建软链接的输出目录
+        $linkOutputDir = Join-Path $this.OutputDirectory "output"
+        if (-not (Test-Path $linkOutputDir)) {
+            New-Item -ItemType Directory -Path $linkOutputDir -Force | Out-Null
+            Write-Host "✓ 创建输出链接目录: $linkOutputDir" -ForegroundColor Green
+        }
+        
+        return $tmpDir
+    }
+    
+    # 下载单个视频
+    hidden [void] DownloadSingleEpisode([object]$episode, [string]$tmpDir) {
+        # 1. 创建目标目录结构并获取目录路径
+        $episodeDir = $this.CreateEpisodeDirectory($episode)
+        
+        # 2. 检查是否已经下载过（info.json 文件存在）
+        if ($this.IsEpisodeAlreadyDownloaded($episodeDir)) {
+            Write-Host "✓ 视频已下载过（info.json 存在），跳过: $($episode.Title)" -ForegroundColor Green
+            return
+        }
+        
+        # 3. 创建缓存目录并下载视频
+        $cacheDir = $this.CreateCacheDirectory($tmpDir)
+        
+        try {
+            # 4. 下载视频到缓存目录
+            $this.DownloadVideoToCache($episode, $cacheDir)
+            
+            # 5. 保存视频信息为 info.json
+            $this.SaveEpisodeInfo($episode, $cacheDir)
+            
+            # 6. 将缓存目录下的所有文件都移到目标目录
+            $this.MoveFilesFromCacheToTarget($cacheDir, $episodeDir)
+            
+            # 7. 删除缓存目录
+            $this.CleanupCacheDirectory($cacheDir)
+            
+            Write-Host "✓ 视频下载完成: $($episode.Title)" -ForegroundColor Green
+        }
+        catch {
+            # 清理缓存目录
+            if (Test-Path $cacheDir) {
+                Remove-Item -Path $cacheDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            
+            throw
+        }
+    }
+    
+    # 创建视频的目标目录结构
+    hidden [string] CreateEpisodeDirectory([object]$episode) {
+        # 输出目录/section title/index.EPISODE.title
+        $safeSectionTitle = Get-SafeFileName $episode.SectionTitle
+        $safeEpisodeTitle = Get-SafeFileName $episode.Title
+        $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+        
+        $sectionDir = Join-Path $this.OutputDirectory $safeSectionTitle
+        $episodeDir = Join-Path $sectionDir $episodeDirName
+        
+        # 创建 section 目录
+        if (-not (Test-Path $sectionDir)) {
+            New-Item -ItemType Directory -Path $sectionDir -Force | Out-Null
+            Write-Host "✓ 创建章节目录: $sectionDir" -ForegroundColor Green
+        }
+        
+        # 创建 episode 目录
+        if (-not (Test-Path $episodeDir)) {
+            New-Item -ItemType Directory -Path $episodeDir -Force | Out-Null
+            Write-Host "✓ 创建视频目录: $episodeDir" -ForegroundColor Green
+        }
+        
+        return $episodeDir
+    }
+    
+    # 检查视频是否已经下载过
+    hidden [bool] IsEpisodeAlreadyDownloaded([string]$episodeDir) {
+        $infoJsonPath = Join-Path $episodeDir "info.json"
+        return Test-Path $infoJsonPath
+    }
+    
+    # 创建缓存目录
+    hidden [string] CreateCacheDirectory([string]$tmpDir) {
+        $randomName = [System.Guid]::NewGuid().ToString("N")
+        $cacheDir = Join-Path $tmpDir $randomName
+        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+        Write-Host "✓ 创建缓存目录: $cacheDir" -ForegroundColor Green
+        return $cacheDir
+    }
+    
+    # 下载视频到缓存目录
+    hidden [void] DownloadVideoToCache([object]$episode, [string]$cacheDir) {
+        # 验证输入参数
+        if ([string]::IsNullOrEmpty($episode.Bvid)) {
+            throw " episode.Bvid 为空，无法下载视频"
+        }
+        
+        if ([string]::IsNullOrEmpty($cacheDir) -or -not (Test-Path $cacheDir)) {
+            throw "缓存目录不存在或无效: $cacheDir"
+        }
+        
+        # 拼接 URL
+        $url = "https://www.bilibili.com/video/$($episode.Bvid)"
+        Write-Host "下载 URL: $url" -ForegroundColor Cyan
+        Write-Host "开始下载..." -ForegroundColor Yellow
+        
+        # 保存当前位置的路径字符串
+        $originalPath = $PWD.Path
+        
+        try {
+            # 切换到缓存目录
+            Set-Location $cacheDir
+            
+            # 使用 bbdown 下载
+            $bbdownArgs = @(
+                $url
+            )
+            
+            & BBDown @bbdownArgs 2>&1 | Out-Host
+            
+            if ($LASTEXITCODE -ne 0) {
+                throw "bbdown 命令执行失败, 错误码 $LASTEXITCODE"
+            }
+            
+            Write-Host "✓ 下载完成" -ForegroundColor Green
+        }
+        finally {
+            # 恢复原始位置
+            if ($originalPath) {
+                Set-Location $originalPath
+            }
+        }
+    }
+    
+    # 保存视频信息为 info.json
+    hidden [void] SaveEpisodeInfo([object]$episode, [string]$cacheDir) {
+        $infoJsonPath = Join-Path $cacheDir "info.json"
+        $episode.EpisodeData | Out-File -FilePath $infoJsonPath -Encoding UTF8
+        Write-Host "✓ 保存视频信息: $infoJsonPath" -ForegroundColor Green
+    }
+    
+    # 将缓存目录下的所有文件都移到目标目录
+    hidden [void] MoveFilesFromCacheToTarget([string]$cacheDir, [string]$episodeDir) {
+        Write-Host "移动文件到目标目录..." -ForegroundColor Yellow
+        $cacheFiles = Get-ChildItem -Path $cacheDir -File
+        foreach ($file in $cacheFiles) {
+            $targetPath = Join-Path $episodeDir $file.Name
+            Move-Item -Path $file.FullName -Destination $targetPath -Force
+            Write-Host "  ✓ 移动: $($file.Name)" -ForegroundColor Green
+        }
+    }
+    
+    # 清理缓存目录
+    hidden [void] CleanupCacheDirectory([string]$cacheDir) {
+        Remove-Item -Path $cacheDir -Recurse -Force
+        Write-Host "✓ 清理缓存目录" -ForegroundColor Green
+    }
+    
+    # 为所有已下载的视频创建软链接
+    hidden [void] CreateSymlinksForAllEpisodes() {
+        Write-Host "`n========== 创建软链接 ==========" -ForegroundColor Magenta
+        
+        $linkOutputDir = Join-Path $this.OutputDirectory "output"
+        
+        foreach ($section in $this.PlaylistInfo.Sections) {
+            $safeSectionTitle = Get-SafeFileName $section.Title
+            $sectionLinkDir = Join-Path $linkOutputDir $safeSectionTitle
+            
+            # 创建 section 的软链接目录
+            if (-not (Test-Path $sectionLinkDir)) {
+                New-Item -ItemType Directory -Path $sectionLinkDir -Force | Out-Null
+            }
+            
+            # 为每个 episode 创建软链接
+            foreach ($episode in $section.Episodes) {
+                $safeEpisodeTitle = Get-SafeFileName $episode.Title
+                $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+                $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
+                $linkName = $episodeDirName
+                $linkPath = Join-Path $sectionLinkDir $linkName
+                
+                # 检查源目录是否存在（通过检查 info.json 判断是否已下载）
+                if (-not (Test-Path $sourceDir)) {
+                    Write-Warning "源目录不存在: $sourceDir"
+                    continue
+                }
+                
+                # 检查是否已下载（info.json 存在）
+                $infoJsonPath = Join-Path $sourceDir "info.json"
+                if (-not (Test-Path $infoJsonPath)) {
+                    Write-Host "跳过未下载的视频: $($episode.Title)" -ForegroundColor Yellow
+                    continue
+                }
+                
+                # 创建软链接（使用 mklink /D 创建目录链接）
+                if (-not (Test-Path $linkPath)) {
+                    cmd /c mklink /D "$linkPath" "$sourceDir" 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Host "✓ 创建软链接: $linkPath -> $sourceDir" -ForegroundColor Green
+                    } else {
+                        Write-Warning "创建软链接失败: $linkPath"
+                    }
+                } else {
+                    Write-Host "软链接已存在: $linkPath" -ForegroundColor Yellow
+                }
+            }
+        }
+    }
+    
+    # 打印下载完成信息
+    hidden [void] PrintDownloadSummary() {
+        Write-Host "`n========== 下载完成 ==========" -ForegroundColor Magenta
+        Write-Host "✓ 所有视频处理完成" -ForegroundColor Green
+        
+        # 显示更新后的播放列表信息
         $this.ShowInfo()
+    }
+    
+    # 创建软链接
+    hidden [void] CreateSymlinks([string]$linkOutputDir) {
+        Write-Host "创建软链接到: $linkOutputDir" -ForegroundColor Cyan
+        
+        foreach ($section in $this.PlaylistInfo.Sections) {
+            $safeSectionTitle = Get-SafeFileName $section.Title
+            $sectionLinkDir = Join-Path $linkOutputDir $safeSectionTitle
+            
+            # 创建 section 的软链接目录
+            if (-not (Test-Path $sectionLinkDir)) {
+                New-Item -ItemType Directory -Path $sectionLinkDir -Force | Out-Null
+            }
+            
+            # 为每个 episode 创建软链接
+            foreach ($episode in $section.Episodes) {
+                if ($episode.Status -ne "Completed") {
+                    continue
+                }
+                
+                $safeEpisodeTitle = Get-SafeFileName $episode.Title
+                $episodeDirName = "$($episode.IndexInSection).$($episode.Bvid).$($safeEpisodeTitle)"
+                $sourceDir = Join-Path $this.OutputDirectory $safeSectionTitle $episodeDirName
+                $linkName = $episodeDirName
+                $linkPath = Join-Path $sectionLinkDir $linkName
+                
+                # 检查源目录是否存在
+                if (-not (Test-Path $sourceDir)) {
+                    Write-Warning "源目录不存在: $sourceDir"
+                    continue
+                }
+                
+                # 创建软链接（使用 mklink /D 创建目录链接）
+                if (-not (Test-Path $linkPath)) {
+                    cmd /c mklink /D "$linkPath" "$sourceDir" 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0) {
+                        Write-Host "✓ 创建软链接: $linkPath -> $sourceDir" -ForegroundColor Green
+                    } else {
+                        Write-Warning "创建软链接失败: $linkPath"
+                    }
+                } else {
+                    Write-Host "软链接已存在: $linkPath" -ForegroundColor Yellow
+                }
+            }
+        }
     }
     
     # 设置输出目录
@@ -326,13 +671,28 @@ function Main {
     Write-Host "处理完成！" -ForegroundColor Green
 }
 
-$JsonPath
-$OutputDir
+# 脚本入口点
+# 直接执行主程序，不使用条件判断
+# 如果用户通过 Dot Sourcing 方式加载脚本（. .\script.ps1），则不会自动执行 Main
+Write-Host "========== B站播放列表下载工具 ==========" -ForegroundColor Magenta
 
-
-if(-not $JsonPath){
-    $JsonPath = "./data/demo.json"
-    Write-Host "未提供 JsonPath 参数，使用默认测试文件: $($JsonPath)" -ForegroundColor Yellow
+# 设置当前目录为脚本所在目录
+$scriptDir = $PSScriptRoot
+if (-not $scriptDir) {
+    # 如果 PSScriptRoot 为空，尝试使用 MyInvocation
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+if ($scriptDir) {
+    Set-Location $scriptDir
+    Write-Host "脚本目录: $scriptDir" -ForegroundColor Cyan
 }
 
+# 处理 JsonPath 参数
+if (-not $JsonPath) {
+    # 如果未提供 JsonPath，使用默认测试文件
+    $JsonPath = "./data/demo.json"
+    Write-Host "未提供 JsonPath 参数，使用默认测试文件: $JsonPath" -ForegroundColor Yellow
+}
+
+# 调用 Main 函数
 Main -JsonPath $JsonPath -OutputDir $OutputDir
